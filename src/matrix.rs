@@ -1,5 +1,5 @@
 use core::f32;
-use std::ops::{Add, Div, Index, IndexMut, Mul, Sub};
+use std::ops::{Add, AddAssign, Div, Index, IndexMut, Mul, Sub};
 use std::vec::Vec;
 
 /// A row-major 2D matrix with generic elements
@@ -74,6 +74,120 @@ impl<T: Default + Clone> Matrix<T> {
             nrows,
             ncols,
             data: vec![value; nrows * ncols],
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Fused element-wise operations (zip_map family)
+// ─────────────────────────────────────────────────────────────────────────────
+
+impl<T> Matrix<T> {
+    /// Combine two matrices element-wise with a custom operation.
+    /// Single allocation, single pass.
+    pub fn zip_map<U, V, F>(&self, other: &Matrix<U>, op: F) -> Matrix<V>
+    where
+        F: Fn(&T, &U) -> V,
+    {
+        debug_assert_eq!(self.nrows, other.nrows);
+        debug_assert_eq!(self.ncols, other.ncols);
+
+        Matrix {
+            nrows: self.nrows,
+            ncols: self.ncols,
+            data: self
+                .data
+                .iter()
+                .zip(&other.data)
+                .map(|(a, b)| op(a, b))
+                .collect(),
+        }
+    }
+
+    /// Combine three matrices element-wise with a custom operation.
+    pub fn zip_map3<U, V, W, F>(&self, b: &Matrix<U>, c: &Matrix<V>, op: F) -> Matrix<W>
+    where
+        F: Fn(&T, &U, &V) -> W,
+    {
+        debug_assert_eq!(self.nrows, b.nrows);
+        debug_assert_eq!(self.ncols, b.ncols);
+        debug_assert_eq!(self.nrows, c.nrows);
+        debug_assert_eq!(self.ncols, c.ncols);
+
+        Matrix {
+            nrows: self.nrows,
+            ncols: self.ncols,
+            data: self
+                .data
+                .iter()
+                .zip(&b.data)
+                .zip(&c.data)
+                .map(|((a, b), c)| op(a, b, c))
+                .collect(),
+        }
+    }
+
+    /// Combine four matrices element-wise with a custom operation.
+    pub fn zip_map4<U, V, W, X, F>(
+        &self,
+        b: &Matrix<U>,
+        c: &Matrix<V>,
+        d: &Matrix<W>,
+        op: F,
+    ) -> Matrix<X>
+    where
+        F: Fn(&T, &U, &V, &W) -> X,
+    {
+        debug_assert_eq!(self.nrows, b.nrows);
+        debug_assert_eq!(self.ncols, b.ncols);
+        debug_assert_eq!(self.nrows, c.nrows);
+        debug_assert_eq!(self.ncols, c.ncols);
+        debug_assert_eq!(self.nrows, d.nrows);
+        debug_assert_eq!(self.ncols, d.ncols);
+
+        Matrix {
+            nrows: self.nrows,
+            ncols: self.ncols,
+            data: self
+                .data
+                .iter()
+                .zip(&b.data)
+                .zip(&c.data)
+                .zip(&d.data)
+                .map(|(((a, b), c), d)| op(a, b, c, d))
+                .collect(),
+        }
+    }
+
+    /// Combine six matrices element-wise with a custom operation.
+    pub fn zip_map6<A2, A3, A4, A5, A6, R, F>(
+        &self,
+        m2: &Matrix<A2>,
+        m3: &Matrix<A3>,
+        m4: &Matrix<A4>,
+        m5: &Matrix<A5>,
+        m6: &Matrix<A6>,
+        op: F,
+    ) -> Matrix<R>
+    where
+        F: Fn(&T, &A2, &A3, &A4, &A5, &A6) -> R,
+    {
+        debug_assert_eq!(self.nrows, m2.nrows);
+        debug_assert_eq!(self.ncols, m2.ncols);
+
+        Matrix {
+            nrows: self.nrows,
+            ncols: self.ncols,
+            data: self
+                .data
+                .iter()
+                .zip(&m2.data)
+                .zip(&m3.data)
+                .zip(&m4.data)
+                .zip(&m5.data)
+                .zip(&m6.data)
+                .map(|(((((a, b), c), d), e), f)| op(a, b, c, d, e, f))
+                .collect(),
         }
     }
 }
@@ -253,6 +367,43 @@ impl Matrix<f64> {
             .iter()
             .cloned()
             .fold(f64::NEG_INFINITY, |a, b| a.max(b))
+    }
+
+    /// Compute result[i] = sum(coeffs[k] * matrices[k][i])
+    /// Single allocation, single pass through memory.
+    pub fn linear_combination(matrices: &[&Matrix<f64>], coeffs: &[f64]) -> Matrix<f64> {
+        debug_assert!(!matrices.is_empty());
+        debug_assert_eq!(matrices.len(), coeffs.len());
+
+        let (nrows, ncols) = matrices[0].shape();
+        let len = nrows * ncols;
+
+        Matrix::from_iter(
+            nrows,
+            ncols,
+            (0..len).map(|i| {
+                matrices
+                    .iter()
+                    .zip(coeffs)
+                    .map(|(m, &c)| c * m.data[i])
+                    .sum()
+            }),
+        )
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// In-place operations (AddAssign)
+// ─────────────────────────────────────────────────────────────────────────────
+
+impl AddAssign<&Matrix<f64>> for Matrix<f64> {
+    fn add_assign(&mut self, rhs: &Matrix<f64>) {
+        debug_assert_eq!(self.nrows, rhs.nrows);
+        debug_assert_eq!(self.ncols, rhs.ncols);
+
+        for (a, b) in self.data.iter_mut().zip(&rhs.data) {
+            *a += b;
+        }
     }
 }
 

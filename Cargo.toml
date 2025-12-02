@@ -12,4 +12,6 @@ name = "blast"
 path = "src/bin/blast.rs"
 
 [dependencies]
-itertools = "0.14.0"
+
+[profile.release]
+debug = true

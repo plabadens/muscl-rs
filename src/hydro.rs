@@ -1,7 +1,6 @@
 use std::vec::Vec;
 
 use crate::matrix::Matrix;
-use itertools::izip;
 
 pub type Real = f64;
 
@@ -75,18 +74,13 @@ impl Primitive {
         let energy = match hydro_type {
             HydroType::Isothermal { .. } => EnergyType::Isothermal,
             HydroType::Adiabatic { gamma } => {
-                let energy = Matrix::from_iter(
-                    self.density.nrows(),
-                    self.density.ncols(),
-                    izip!(
-                        self.density.iter(),
-                        self.velocity_perp.iter(),
-                        self.velocity_para.iter(),
-                        self.pressure.iter()
-                    )
-                    .map(|(rho, vperp, vpara, p)| {
+                let energy = self.density.zip_map4(
+                    &self.velocity_perp,
+                    &self.velocity_para,
+                    &self.pressure,
+                    |rho, vperp, vpara, p| {
                         p / (gamma - 1.0) + 0.5 * rho * (sqr(*vperp) + sqr(*vpara))
-                    }),
+                    },
                 );
 
                 EnergyType::Adiabatic(energy)
@@ -116,30 +110,19 @@ pub struct Flux {
 
 impl Flux {
     pub fn from_variables(prim: &Primitive, cons: &Conservative) -> Self {
-        let momentum_perp_flux = Matrix::from_iter(
-            prim.density.nrows(),
-            prim.density.ncols(),
-            izip!(
-                cons.momentum_perp.iter(),
-                prim.velocity_perp.iter(),
-                prim.pressure.iter(),
-            )
-            .map(|(m_perp, v_perp, p)| *m_perp * *v_perp + *p),
+        let momentum_perp_flux = cons.momentum_perp.zip_map3(
+            &prim.velocity_perp,
+            &prim.pressure,
+            |m_perp, v_perp, p| m_perp * v_perp + p,
         );
 
         let total_energy_flux = match cons.energy {
             EnergyType::Isothermal => EnergyType::Isothermal,
             EnergyType::Adiabatic(ref energy) => {
-                let energy_flux = Matrix::from_iter(
-                    prim.density.nrows(),
-                    prim.density.ncols(),
-                    izip!(
-                        energy.iter(),
-                        prim.velocity_perp.iter(),
-                        prim.pressure.iter(),
-                    )
-                    .map(|(e, v_perp, p)| (*e + *p) * *v_perp),
-                );
+                let energy_flux =
+                    energy.zip_map3(&prim.velocity_perp, &prim.pressure, |e, v_perp, p| {
+                        (e + p) * v_perp
+                    });
                 EnergyType::Adiabatic(energy_flux)
             }
         };
@@ -212,19 +195,14 @@ impl HydroExperiment {
     pub fn pressure(&self) -> Matrix<Real> {
         match &self.hydro_type {
             HydroType::Isothermal { cs } => &self.density * sqr(*cs),
-            HydroType::Adiabatic { gamma } => Matrix::from_iter(
-                self.n,
-                self.n,
-                izip!(
-                    self.total_energy.iter(),
-                    self.momentum_x.iter(),
-                    self.momentum_y.iter(),
-                    self.density.iter()
-                )
-                .map(|(e, mx, my, rho)| {
-                    let internal_energy = e - 0.5 * (sqr(*mx) + sqr(*my)) / *rho;
+            HydroType::Adiabatic { gamma } => self.total_energy.zip_map4(
+                &self.momentum_x,
+                &self.momentum_y,
+                &self.density,
+                |e, mx, my, rho| {
+                    let internal_energy = e - 0.5 * (sqr(*mx) + sqr(*my)) / rho;
                     (gamma - 1.0) * internal_energy
-                }),
+                },
             ),
         }
     }
@@ -236,15 +214,12 @@ impl HydroExperiment {
     pub fn courant_condition(&self, cdt: Real) -> Real {
         let (vx, vy) = self.velocity();
         let gamma = self.gamma();
-        let total_speed = Matrix::from_iter(
-            self.n,
-            self.n,
-            izip!(vx, vy, self.pressure(), self.density.iter()).map(|(vxi, vyi, p, rho)| {
-                let cs = (gamma * p / rho).sqrt();
-                let v = (sqr(vxi) + sqr(vyi)).sqrt();
-                v + cs
-            }),
-        );
+        let pressure = self.pressure();
+        let total_speed = vx.zip_map4(&vy, &pressure, &self.density, |vxi, vyi, p, rho| {
+            let cs = (gamma * p / rho).sqrt();
+            let v = (sqr(*vxi) + sqr(*vyi)).sqrt();
+            v + cs
+        });
 
         cdt * self.ds / total_speed.max()
     }
