@@ -27,6 +27,15 @@ pub enum EnergyType {
     Adiabatic(Matrix<Real>),
 }
 
+impl EnergyType {
+    pub fn as_adabiatic(&self) -> Option<&Matrix<Real>> {
+        match self {
+            EnergyType::Isothermal => None,
+            EnergyType::Adiabatic(energy) => Some(energy),
+        }
+    }
+}
+
 /// A 2D array of conservative variables
 pub struct Conservative {
     /// Density array (nx × ny)
@@ -146,27 +155,19 @@ impl Flux {
 
 pub struct HydroExperiment {
     n: usize,
-    lbox: Real,
-    ds: Real,
-    t: Real,
+    pub ds: Real,
+    pub t: Real,
     x: Vec<Real>,
     y: Vec<Real>,
-    iters: usize,
-    hydro_type: HydroType,
-    density: Matrix<Real>,
-    total_energy: Matrix<Real>,
-    momentum_x: Matrix<Real>,
-    momentum_y: Matrix<Real>,
+    pub iters: usize,
+    pub hydro_type: HydroType,
+    pub density: Matrix<Real>,
+    pub total_energy: Matrix<Real>,
+    pub momentum_x: Matrix<Real>,
+    pub momentum_y: Matrix<Real>,
 }
 
 impl HydroExperiment {
-    fn _gamma(&self) -> Real {
-        match &self.hydro_type {
-            HydroType::Isothermal { .. } => 1.0,
-            HydroType::Adiabatic { gamma } => *gamma,
-        }
-    }
-
     pub fn new(n: usize, lbox: Real, hydro_type: HydroType) -> Self {
         // Zero-centered grid coordinates
         let x: Vec<Real> = (0..n)
@@ -178,7 +179,6 @@ impl HydroExperiment {
 
         Self {
             n,
-            lbox,
             ds: lbox / (n as Real),
             t: 0.0,
             x,
@@ -189,6 +189,13 @@ impl HydroExperiment {
             total_energy: Matrix::zeros(n, n),
             momentum_x: Matrix::zeros(n, n),
             momentum_y: Matrix::zeros(n, n),
+        }
+    }
+
+    pub fn gamma(&self) -> Real {
+        match &self.hydro_type {
+            HydroType::Isothermal { .. } => 1.0,
+            HydroType::Adiabatic { gamma } => *gamma,
         }
     }
 
@@ -228,7 +235,7 @@ impl HydroExperiment {
 
     pub fn courant_condition(&self, cdt: Real) -> Real {
         let (vx, vy) = self.velocity();
-        let gamma = self._gamma();
+        let gamma = self.gamma();
         let total_speed = Matrix::from_iter(
             self.n,
             self.n,

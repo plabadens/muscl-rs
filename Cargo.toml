@@ -1,0 +1,15 @@
+[package]
+name = "muscl-rs"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "muscl_rs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "blast"
+path = "src/bin/blast.rs"
+
+[dependencies]
+itertools = "0.14.0"

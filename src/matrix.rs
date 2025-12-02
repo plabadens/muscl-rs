@@ -121,27 +121,6 @@ where
     }
 }
 
-fn elementwise_binary_op_owned<T, F>(a: Matrix<T>, b: Matrix<T>, op: F) -> Matrix<T>
-where
-    F: Fn(T, T) -> T,
-{
-    debug_assert_eq!(a.nrows, b.nrows);
-    debug_assert_eq!(a.ncols, b.ncols);
-
-    let data = a
-        .data
-        .into_iter()
-        .zip(b.data)
-        .map(|(x, y)| op(x, y))
-        .collect();
-
-    Matrix {
-        nrows: a.nrows,
-        ncols: a.ncols,
-        data,
-    }
-}
-
 fn scalar_binary_op<T, F>(a: &Matrix<T>, scalar: &T, op: F) -> Matrix<T>
 where
     F: Fn(&T, &T) -> T,
@@ -252,6 +231,10 @@ where
 }
 
 impl Matrix<f32> {
+    pub fn abs(&self) -> Matrix<f32> {
+        Matrix::from_iter(self.nrows, self.ncols, self.data.iter().map(|x| x.abs()))
+    }
+
     pub fn max(&self) -> f32 {
         self.data
             .iter()
@@ -261,10 +244,29 @@ impl Matrix<f32> {
 }
 
 impl Matrix<f64> {
+    pub fn abs(&self) -> Matrix<f64> {
+        Matrix::from_iter(self.nrows, self.ncols, self.data.iter().map(|x| x.abs()))
+    }
+
     pub fn max(&self) -> f64 {
         self.data
             .iter()
             .cloned()
             .fold(f64::NEG_INFINITY, |a, b| a.max(b))
+    }
+}
+
+pub trait ToMatrixExt<T>: Iterator<Item = T> + Sized {
+    fn to_matrix(self, nrows: usize, ncols: usize) -> Matrix<T>;
+}
+
+impl<I, T> ToMatrixExt<T> for I
+where
+    I: Iterator<Item = T>,
+{
+    fn to_matrix(self, nrows: usize, ncols: usize) -> Matrix<T> {
+        let data: Vec<T> = self.collect();
+        assert_eq!(data.len(), nrows * ncols);
+        Matrix { nrows, ncols, data }
     }
 }
