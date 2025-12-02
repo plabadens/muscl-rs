@@ -1,13 +1,33 @@
 use crate::hydro::{Conservative, EnergyType, Flux, HydroExperiment, HydroType, Primitive, Real};
 use crate::matrix::Matrix;
 
-use itertools::izip;
+// ─────────────────────────────────────────────────────────────────────────────
+// Data structures
+// ─────────────────────────────────────────────────────────────────────────────
 
+/// Spatial derivatives in x and y directions
 pub struct Deriv2D {
-    dx: Matrix<Real>,
-    dy: Matrix<Real>,
+    pub dx: Matrix<Real>,
+    pub dy: Matrix<Real>,
 }
 
+/// Slopes for all primitive variables
+struct PrimitiveSlopes {
+    density: Deriv2D,
+    velocity_x: Deriv2D,
+    velocity_y: Deriv2D,
+    pressure: Deriv2D,
+}
+
+/// Time derivatives of primitive variables
+struct TimeDerivatives {
+    density: Matrix<Real>,
+    velocity_x: Matrix<Real>,
+    velocity_y: Matrix<Real>,
+    pressure: Matrix<Real>,
+}
+
+/// Precomputed quantities for flux calculation
 struct FluxDependencies {
     c_max: Real,
     cons_left: Conservative,
@@ -16,12 +36,27 @@ struct FluxDependencies {
     flux_right: Flux,
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Helper functions
+// ─────────────────────────────────────────────────────────────────────────────
+
 fn interface_sound_speed(prim: &Primitive, gamma: Real) -> Matrix<Real> {
-    Matrix::from_iter(
-        prim.density.nrows(),
-        prim.density.ncols(),
-        izip!(prim.pressure.iter(), prim.density.iter()).map(|(p, rho)| (gamma * *p / *rho).sqrt()),
-    )
+    prim.pressure
+        .zip_map(&prim.density, |p, rho| (gamma * p / rho).sqrt())
+}
+
+/// Compute LLF numerical flux for a single component:
+/// F = 0.5 * (F_L + F_R) - 0.5 * α * (U_R - U_L)
+fn llf_component(
+    flux_left: &Matrix<Real>,
+    flux_right: &Matrix<Real>,
+    cons_left: &Matrix<Real>,
+    cons_right: &Matrix<Real>,
+    max_propagation: Real,
+) -> Matrix<Real> {
+    flux_left.zip_map4(flux_right, cons_left, cons_right, |fl, fr, ul, ur| {
+        0.5 * ((fl + fr) - max_propagation * (ur - ul))
+    })
 }
 
 fn precompute_flux(
@@ -67,51 +102,35 @@ pub fn llf_flux(left: &Primitive, right: &Primitive, hydro_type: &HydroType) -> 
         .max(right.velocity_perp.abs().max())
         + c_max;
 
-    let density_flux = Matrix::from_iter(
-        left.density.nrows(),
-        left.density.ncols(),
-        izip!(
-            flux_left.density_flux.iter(),
-            flux_right.density_flux.iter(),
-            cons_left.density.iter(),
-            cons_right.density.iter(),
-        )
-        .map(|(fl, fr, ul, ur)| 0.5 * ((fl + fr) - max_propagation * (ur - ul))),
+    let density_flux = llf_component(
+        &flux_left.density_flux,
+        &flux_right.density_flux,
+        &cons_left.density,
+        &cons_right.density,
+        max_propagation,
     );
-    let momentum_perp_flux = Matrix::from_iter(
-        left.density.nrows(),
-        left.density.ncols(),
-        izip!(
-            flux_left.momentum_perp_flux.iter(),
-            flux_right.momentum_perp_flux.iter(),
-            cons_left.momentum_perp.iter(),
-            cons_right.momentum_perp.iter(),
-        )
-        .map(|(fl, fr, ul, ur)| 0.5 * ((fl + fr) - max_propagation * (ur - ul))),
+    let momentum_perp_flux = llf_component(
+        &flux_left.momentum_perp_flux,
+        &flux_right.momentum_perp_flux,
+        &cons_left.momentum_perp,
+        &cons_right.momentum_perp,
+        max_propagation,
     );
-    let momentum_para_flux = Matrix::from_iter(
-        left.density.nrows(),
-        left.density.ncols(),
-        izip!(
-            flux_left.momentum_para_flux.iter(),
-            flux_right.momentum_para_flux.iter(),
-            cons_left.momentum_para.iter(),
-            cons_right.momentum_para.iter(),
-        )
-        .map(|(fl, fr, ul, ur)| 0.5 * ((fl + fr) - max_propagation * (ur - ul))),
+    let momentum_para_flux = llf_component(
+        &flux_left.momentum_para_flux,
+        &flux_right.momentum_para_flux,
+        &cons_left.momentum_para,
+        &cons_right.momentum_para,
+        max_propagation,
     );
     let energy_flux = match hydro_type {
         HydroType::Isothermal { .. } => EnergyType::Isothermal,
-        HydroType::Adiabatic { .. } => EnergyType::Adiabatic(Matrix::from_iter(
-            left.density.nrows(),
-            left.density.ncols(),
-            izip!(
-                flux_left.energy_flux.as_adabiatic().unwrap().iter(),
-                flux_right.energy_flux.as_adabiatic().unwrap().iter(),
-                cons_left.energy.as_adabiatic().unwrap().iter(),
-                cons_right.energy.as_adabiatic().unwrap().iter()
-            )
-            .map(|(fl, fr, ul, ur)| 0.5 * ((fl + fr) - max_propagation * (ur - ul))),
+        HydroType::Adiabatic { .. } => EnergyType::Adiabatic(llf_component(
+            flux_left.energy_flux.as_adabiatic().unwrap(),
+            flux_right.energy_flux.as_adabiatic().unwrap(),
+            cons_left.energy.as_adabiatic().unwrap(),
+            cons_right.energy.as_adabiatic().unwrap(),
+            max_propagation,
         )),
     };
 
@@ -173,6 +192,76 @@ pub fn moncen_limiter(func: &Matrix<Real>) -> Deriv2D {
     }
 }
 
+/// Compute time derivatives of primitive variables from Euler equations.
+/// dq/dt = -v · ∇q - ...
+fn compute_time_derivatives(
+    density: &Matrix<Real>,
+    velocity_x: &Matrix<Real>,
+    velocity_y: &Matrix<Real>,
+    pressure: &Matrix<Real>,
+    slopes: &PrimitiveSlopes,
+    gamma: Real,
+    ids: Real,
+) -> TimeDerivatives {
+    // div(v) = ∂vx/∂x + ∂vy/∂y
+    let div = &(&slopes.velocity_x.dx + &slopes.velocity_y.dy) * ids;
+
+    // dρ/dt = -v·∇ρ - ρ div(v)
+    let density_t = density.zip_map6(
+        &slopes.density.dx,
+        &slopes.density.dy,
+        velocity_x,
+        velocity_y,
+        &div,
+        |rho, drho_dx, drho_dy, vx, vy, div| -vx * drho_dx * ids - vy * drho_dy * ids - rho * div,
+    );
+
+    // dp/dt = -v·∇p - γp div(v)
+    let pressure_t = pressure.zip_map6(
+        &slopes.pressure.dx,
+        &slopes.pressure.dy,
+        velocity_x,
+        velocity_y,
+        &div,
+        |p, dp_dx, dp_dy, vx, vy, div| -vx * dp_dx * ids - vy * dp_dy * ids - gamma * p * div,
+    );
+
+    // dvx/dt = -v·∇vx - (1/ρ) ∂p/∂x
+    let velocity_x_t = velocity_x.zip_map6(
+        &slopes.velocity_x.dx,
+        velocity_y,
+        &slopes.velocity_x.dy,
+        &slopes.pressure.dx,
+        density,
+        |vx, dvx_dx, vy, dvx_dy, dp_dx, rho| {
+            -vx * dvx_dx * ids - vy * dvx_dy * ids - dp_dx * ids / rho
+        },
+    );
+
+    // dvy/dt = -v·∇vy - (1/ρ) ∂p/∂y
+    let velocity_y_t = velocity_y.zip_map6(
+        &slopes.velocity_y.dy,
+        velocity_x,
+        &slopes.velocity_y.dx,
+        &slopes.pressure.dy,
+        density,
+        |vy, dvy_dy, vx, dvy_dx, dp_dy, rho| {
+            -vy * dvy_dy * ids - vx * dvy_dx * ids - dp_dy * ids / rho
+        },
+    );
+
+    TimeDerivatives {
+        density: density_t,
+        velocity_x: velocity_x_t,
+        velocity_y: velocity_y_t,
+        pressure: pressure_t,
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Public API
+// ─────────────────────────────────────────────────────────────────────────────
+
 pub fn muscl(
     exp: &mut HydroExperiment,
     dt: Real,
@@ -182,120 +271,78 @@ pub fn muscl(
     let ds = exp.ds;
     let dtds = dt / ds;
     let gamma = exp.gamma();
+    let ids = 1.0 / ds;
 
-    // 1. Compute primitive variables
+    // 1. Extract primitive variables
     let density = exp.density.clone();
     let (velocity_x, velocity_y) = exp.velocity();
     let pressure = exp.pressure();
 
-    // 2. Compute slopes using the slope limiter (these are already in units of 1/ds)
-    let d_density = slope_limiter(&density);
-    let d_velocity_x = slope_limiter(&velocity_x);
-    let d_velocity_y = slope_limiter(&velocity_y);
-    let d_pressure = slope_limiter(&pressure);
+    // 2. Compute limited slopes for all primitive variables
+    let slopes = PrimitiveSlopes {
+        density: slope_limiter(&density),
+        velocity_x: slope_limiter(&velocity_x),
+        velocity_y: slope_limiter(&velocity_y),
+        pressure: slope_limiter(&pressure),
+    };
 
-    // Convert slopes to derivatives (divide by ds)
-    let ids = 1.0 / ds;
-
-    // 3. Trace forward to the interfaces using characteristic tracing
-    // Time derivatives from Euler equations: dq/dt = -v · grad(q) - ...
-    let div = &(&d_velocity_x.dx + &d_velocity_y.dy) * ids; // div(v)
-    let density_t = Matrix::from_iter(
-        density.nrows(),
-        density.ncols(),
-        izip!(
-            density.iter(),
-            d_density.dx.iter(),
-            d_density.dy.iter(),
-            velocity_x.iter(),
-            velocity_y.iter(),
-            div.iter(),
-        )
-        .map(|(rho, drho_dx, drho_dy, vx, vy, div)| {
-            -vx * drho_dx * ids - vy * drho_dy * ids - rho * div
-        }),
-    );
-    let pressure_t = Matrix::from_iter(
-        pressure.nrows(),
-        pressure.ncols(),
-        izip!(
-            pressure.iter(),
-            d_pressure.dx.iter(),
-            d_pressure.dy.iter(),
-            velocity_x.iter(),
-            velocity_y.iter(),
-            div.iter(),
-        )
-        .map(|(p, dp_dx, dp_dy, vx, vy, div)| {
-            -vx * dp_dx * ids - vy * dp_dy * ids - gamma * p * div
-        }),
-    );
-    let velocity_x_t = Matrix::from_iter(
-        velocity_x.nrows(),
-        velocity_x.ncols(),
-        izip!(
-            velocity_x.iter(),
-            d_velocity_x.dx.iter(),
-            velocity_y.iter(),
-            d_velocity_x.dy.iter(),
-            d_pressure.dx.iter(),
-            density.iter()
-        )
-        .map(|(vx, dvx_dx, vy, dvx_dy, dp_dx, rho)| {
-            -vx * dvx_dx * ids - vy * dvx_dy * ids - dp_dx * ids / rho
-        }),
-    );
-    let velocity_y_t = Matrix::from_iter(
-        velocity_y.nrows(),
-        velocity_y.ncols(),
-        izip!(
-            velocity_y.iter(),
-            d_velocity_y.dx.iter(),
-            velocity_x.iter(),
-            d_velocity_y.dy.iter(),
-            d_pressure.dy.iter(),
-            density.iter()
-        )
-        .map(|(vy, dvy_dy, vx, dvy_dx, dp_dy, rho)| {
-            -vy * dvy_dy * ids - vx * dvy_dx * ids - dp_dy * ids / rho
-        }),
+    // 3. Compute time derivatives from Euler equations
+    let time_derivs = compute_time_derivatives(
+        &density,
+        &velocity_x,
+        &velocity_y,
+        &pressure,
+        &slopes,
+        gamma,
+        ids,
     );
 
     let nrows = density.nrows();
     let ncols = density.ncols();
 
-    // Initialize delta conservative variables
+    // 4. Initialize delta conservative variables
     let mut delta_density = Matrix::zeros(nrows, ncols);
     let mut delta_momentum_x = Matrix::zeros(nrows, ncols);
     let mut delta_momentum_y = Matrix::zeros(nrows, ncols);
     let mut delta_energy = Matrix::zeros(nrows, ncols);
 
+    // 5. Loop over dimensions and compute flux contributions
     for dim in 0..2 {
         // Select perpendicular and parallel components based on dimension
         let (velocity_perp, velocity_para, d_velocity_perp, d_velocity_para) = if dim == 0 {
-            (&velocity_x, &velocity_y, &d_velocity_x, &d_velocity_y)
+            (
+                &velocity_x,
+                &velocity_y,
+                &slopes.velocity_x,
+                &slopes.velocity_y,
+            )
         } else {
-            (&velocity_y, &velocity_x, &d_velocity_y, &d_velocity_x)
+            (
+                &velocity_y,
+                &velocity_x,
+                &slopes.velocity_y,
+                &slopes.velocity_x,
+            )
         };
 
         let (velocity_perp_t, velocity_para_t) = if dim == 0 {
-            (&velocity_x_t, &velocity_y_t)
+            (&time_derivs.velocity_x, &time_derivs.velocity_y)
         } else {
-            (&velocity_y_t, &velocity_x_t)
+            (&time_derivs.velocity_y, &time_derivs.velocity_x)
         };
 
         let (d_density_perp, d_pressure_perp, d_velocity_perp_perp, d_velocity_para_perp) =
             if dim == 0 {
                 (
-                    &d_density.dx,
-                    &d_pressure.dx,
+                    &slopes.density.dx,
+                    &slopes.pressure.dx,
                     &d_velocity_perp.dx,
                     &d_velocity_para.dx,
                 )
             } else {
                 (
-                    &d_density.dy,
-                    &d_pressure.dy,
+                    &slopes.density.dy,
+                    &slopes.pressure.dy,
                     &d_velocity_perp.dy,
                     &d_velocity_para.dy,
                 )
@@ -318,7 +365,7 @@ pub fn muscl(
 
                 // Trace to left side of interface (right state of left cell)
                 prim_left.density[(k, 0)] = density[(i_l, j_l)]
-                    + dt_half * density_t[(i_l, j_l)]
+                    + dt_half * time_derivs.density[(i_l, j_l)]
                     + 0.5 * d_density_perp[(i_l, j_l)];
                 prim_left.velocity_perp[(k, 0)] = velocity_perp[(i_l, j_l)]
                     + dt_half * velocity_perp_t[(i_l, j_l)]
@@ -327,11 +374,12 @@ pub fn muscl(
                     + dt_half * velocity_para_t[(i_l, j_l)]
                     + 0.5 * d_velocity_para_perp[(i_l, j_l)];
                 prim_left.pressure[(k, 0)] = pressure[(i_l, j_l)]
-                    + dt_half * pressure_t[(i_l, j_l)]
+                    + dt_half * time_derivs.pressure[(i_l, j_l)]
                     + 0.5 * d_pressure_perp[(i_l, j_l)];
 
                 // Trace to right side of interface (left state of right cell)
-                prim_right.density[(k, 0)] = density[(i_r, j_r)] + dt_half * density_t[(i_r, j_r)]
+                prim_right.density[(k, 0)] = density[(i_r, j_r)]
+                    + dt_half * time_derivs.density[(i_r, j_r)]
                     - 0.5 * d_density_perp[(i_r, j_r)];
                 prim_right.velocity_perp[(k, 0)] = velocity_perp[(i_r, j_r)]
                     + dt_half * velocity_perp_t[(i_r, j_r)]
@@ -340,7 +388,7 @@ pub fn muscl(
                     + dt_half * velocity_para_t[(i_r, j_r)]
                     - 0.5 * d_velocity_para_perp[(i_r, j_r)];
                 prim_right.pressure[(k, 0)] = pressure[(i_r, j_r)]
-                    + dt_half * pressure_t[(i_r, j_r)]
+                    + dt_half * time_derivs.pressure[(i_r, j_r)]
                     - 0.5 * d_pressure_perp[(i_r, j_r)];
             }
 

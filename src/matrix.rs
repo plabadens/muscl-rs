@@ -60,6 +60,24 @@ impl<T> Matrix<T> {
     }
 }
 
+impl<T: Clone> Matrix<T> {
+    pub fn transpose(&self) -> Self {
+        Matrix::from_iter(
+            self.ncols,
+            self.nrows,
+            (0..self.ncols).flat_map(|c| (0..self.nrows).map(move |r| self[(r, c)].clone())),
+        )
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = &[T]> {
+        self.data.chunks(self.ncols)
+    }
+
+    pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut [T]> {
+        self.data.chunks_mut(self.ncols)
+    }
+}
+
 impl<T: Default + Clone> Matrix<T> {
     pub fn zeros(nrows: usize, ncols: usize) -> Self {
         Matrix {
