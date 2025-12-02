@@ -1,4 +1,5 @@
-use std::ops::{Add, Index, IndexMut, Mul};
+use core::f32;
+use std::ops::{Add, Div, Index, IndexMut, Mul, Sub};
 use std::vec::Vec;
 
 /// A row-major 2D matrix with generic elements
@@ -21,6 +22,16 @@ impl<T> Matrix<T> {
             ncols,
             data: vec![T::default(); nrows * ncols],
         }
+    }
+
+    pub fn from_iter<I>(nrows: usize, ncols: usize, iter: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+    {
+        let data: Vec<T> = iter.into_iter().collect();
+        assert_eq!(data.len(), nrows * ncols);
+
+        Matrix { nrows, ncols, data }
     }
 
     pub fn nrows(&self) -> usize {
@@ -156,6 +167,18 @@ where
     }
 }
 
+impl<T> Sub<T> for &Matrix<T>
+where
+    for<'a> &'a T: Sub<Output = T>,
+{
+    type Output = Matrix<T>;
+
+    /// Scalar subtraction of a scalar from a matrix
+    fn sub(self, rhs: T) -> Self::Output {
+        scalar_binary_op(self, &rhs, |a, b| a - b)
+    }
+}
+
 impl<T> Mul<T> for &Matrix<T>
 where
     for<'a> &'a T: Mul<Output = T>,
@@ -165,6 +188,18 @@ where
     /// Scalar multiplication of a matrix and a scalar
     fn mul(self, rhs: T) -> Self::Output {
         scalar_binary_op(self, &rhs, |a, b| a * b)
+    }
+}
+
+impl<T> Div<T> for &Matrix<T>
+where
+    for<'a> &'a T: Div<Output = T>,
+{
+    type Output = Matrix<T>;
+
+    /// Scalar division of a matrix by a scalar
+    fn div(self, rhs: T) -> Self::Output {
+        scalar_binary_op(self, &rhs, |a, b| a / b)
     }
 }
 
@@ -180,15 +215,15 @@ where
     }
 }
 
-impl<T> Add for Matrix<T>
+impl<T> Sub for &Matrix<T>
 where
-    T: Add<Output = T>,
+    for<'a> &'a T: Sub<Output = T>,
 {
     type Output = Matrix<T>;
 
-    /// Element-wise addition of two owned matrices
-    fn add(self, rhs: Matrix<T>) -> Self::Output {
-        elementwise_binary_op_owned(self, rhs, |a, b| a + b)
+    /// Element-wise subtraction of two matrix references
+    fn sub(self, rhs: &Matrix<T>) -> Self::Output {
+        elementwise_binary_op(self, rhs, |a, b| a - b)
     }
 }
 
@@ -204,14 +239,32 @@ where
     }
 }
 
-impl<T> Mul for Matrix<T>
+impl<T> Div for &Matrix<T>
 where
-    T: Mul<Output = T>,
+    for<'a> &'a T: Div<Output = T>,
 {
     type Output = Matrix<T>;
 
-    /// Element-wise multiplication of two owned matrices
-    fn mul(self, rhs: Matrix<T>) -> Self::Output {
-        elementwise_binary_op_owned(self, rhs, |a, b| a * b)
+    /// Element-wise division of two matrix references
+    fn div(self, rhs: &Matrix<T>) -> Self::Output {
+        elementwise_binary_op(self, rhs, |a, b| a / b)
+    }
+}
+
+impl Matrix<f32> {
+    pub fn max(&self) -> f32 {
+        self.data
+            .iter()
+            .cloned()
+            .fold(f32::NEG_INFINITY, |a, b| a.max(b))
+    }
+}
+
+impl Matrix<f64> {
+    pub fn max(&self) -> f64 {
+        self.data
+            .iter()
+            .cloned()
+            .fold(f64::NEG_INFINITY, |a, b| a.max(b))
     }
 }
