@@ -258,10 +258,247 @@ fn compute_time_derivatives(
     }
 }
 
+/// Compute limited slopes for all primitive variables.
+fn compute_primitive_slopes(
+    density: &Matrix<Real>,
+    velocity_x: &Matrix<Real>,
+    velocity_y: &Matrix<Real>,
+    pressure: &Matrix<Real>,
+    slope_limiter: fn(&Matrix<Real>) -> Deriv2D,
+) -> PrimitiveSlopes {
+    PrimitiveSlopes {
+        density: slope_limiter(density),
+        velocity_x: slope_limiter(velocity_x),
+        velocity_y: slope_limiter(velocity_y),
+        pressure: slope_limiter(pressure),
+    }
+}
+
+/// Data needed for interface reconstruction along one dimension.
+struct DimensionData<'a> {
+    velocity_perp: &'a Matrix<Real>,
+    velocity_para: &'a Matrix<Real>,
+    velocity_perp_t: &'a Matrix<Real>,
+    velocity_para_t: &'a Matrix<Real>,
+    d_density_perp: &'a Matrix<Real>,
+    d_pressure_perp: &'a Matrix<Real>,
+    d_velocity_perp_perp: &'a Matrix<Real>,
+    d_velocity_para_perp: &'a Matrix<Real>,
+}
+
+/// Extract dimension-specific references for reconstruction.
+fn get_dimension_data<'a>(
+    dim: usize,
+    velocity_x: &'a Matrix<Real>,
+    velocity_y: &'a Matrix<Real>,
+    time_derivs: &'a TimeDerivatives,
+    slopes: &'a PrimitiveSlopes,
+) -> DimensionData<'a> {
+    if dim == 0 {
+        DimensionData {
+            velocity_perp: velocity_x,
+            velocity_para: velocity_y,
+            velocity_perp_t: &time_derivs.velocity_x,
+            velocity_para_t: &time_derivs.velocity_y,
+            d_density_perp: &slopes.density.dx,
+            d_pressure_perp: &slopes.pressure.dx,
+            d_velocity_perp_perp: &slopes.velocity_x.dx,
+            d_velocity_para_perp: &slopes.velocity_y.dx,
+        }
+    } else {
+        DimensionData {
+            velocity_perp: velocity_y,
+            velocity_para: velocity_x,
+            velocity_perp_t: &time_derivs.velocity_y,
+            velocity_para_t: &time_derivs.velocity_x,
+            d_density_perp: &slopes.density.dy,
+            d_pressure_perp: &slopes.pressure.dy,
+            d_velocity_perp_perp: &slopes.velocity_y.dy,
+            d_velocity_para_perp: &slopes.velocity_x.dy,
+        }
+    }
+}
+
+/// Reconstruct left and right primitive states at a cell interface.
+///
+/// Uses MUSCL reconstruction: half time-step predictor + spatial extrapolation.
+fn reconstruct_interface_states(
+    dim: usize,
+    idx: usize,
+    dt: Real,
+    density: &Matrix<Real>,
+    pressure: &Matrix<Real>,
+    time_derivs: &TimeDerivatives,
+    dim_data: &DimensionData,
+) -> (Primitive, Primitive) {
+    let interface_len = if dim == 0 {
+        density.nrows()
+    } else {
+        density.ncols()
+    };
+    let mut prim_left = Primitive::new(interface_len, 1);
+    let mut prim_right = Primitive::new(interface_len, 1);
+    let dt_half = 0.5 * dt;
+
+    for k in 0..interface_len {
+        let (i_l, j_l) = if dim == 0 { (k, idx - 1) } else { (idx - 1, k) };
+        let (i_r, j_r) = if dim == 0 { (k, idx) } else { (idx, k) };
+
+        // Trace to left side of interface (right state of left cell)
+        prim_left.density[(k, 0)] = density[(i_l, j_l)]
+            + dt_half * time_derivs.density[(i_l, j_l)]
+            + 0.5 * dim_data.d_density_perp[(i_l, j_l)];
+        prim_left.velocity_perp[(k, 0)] = dim_data.velocity_perp[(i_l, j_l)]
+            + dt_half * dim_data.velocity_perp_t[(i_l, j_l)]
+            + 0.5 * dim_data.d_velocity_perp_perp[(i_l, j_l)];
+        prim_left.velocity_para[(k, 0)] = dim_data.velocity_para[(i_l, j_l)]
+            + dt_half * dim_data.velocity_para_t[(i_l, j_l)]
+            + 0.5 * dim_data.d_velocity_para_perp[(i_l, j_l)];
+        prim_left.pressure[(k, 0)] = pressure[(i_l, j_l)]
+            + dt_half * time_derivs.pressure[(i_l, j_l)]
+            + 0.5 * dim_data.d_pressure_perp[(i_l, j_l)];
+
+        // Trace to right side of interface (left state of right cell)
+        prim_right.density[(k, 0)] = density[(i_r, j_r)]
+            + dt_half * time_derivs.density[(i_r, j_r)]
+            - 0.5 * dim_data.d_density_perp[(i_r, j_r)];
+        prim_right.velocity_perp[(k, 0)] = dim_data.velocity_perp[(i_r, j_r)]
+            + dt_half * dim_data.velocity_perp_t[(i_r, j_r)]
+            - 0.5 * dim_data.d_velocity_perp_perp[(i_r, j_r)];
+        prim_right.velocity_para[(k, 0)] = dim_data.velocity_para[(i_r, j_r)]
+            + dt_half * dim_data.velocity_para_t[(i_r, j_r)]
+            - 0.5 * dim_data.d_velocity_para_perp[(i_r, j_r)];
+        prim_right.pressure[(k, 0)] = pressure[(i_r, j_r)]
+            + dt_half * time_derivs.pressure[(i_r, j_r)]
+            - 0.5 * dim_data.d_pressure_perp[(i_r, j_r)];
+    }
+
+    (prim_left, prim_right)
+}
+
+/// Accumulated conservative variable deltas for the MUSCL update.
+struct ConservativeDeltas {
+    density: Matrix<Real>,
+    momentum_x: Matrix<Real>,
+    momentum_y: Matrix<Real>,
+    energy: Matrix<Real>,
+}
+
+impl ConservativeDeltas {
+    fn zeros(nrows: usize, ncols: usize) -> Self {
+        Self {
+            density: Matrix::zeros(nrows, ncols),
+            momentum_x: Matrix::zeros(nrows, ncols),
+            momentum_y: Matrix::zeros(nrows, ncols),
+            energy: Matrix::zeros(nrows, ncols),
+        }
+    }
+}
+
+/// Accumulate flux contributions into the conservative deltas.
+///
+/// For each cell pair sharing an interface, the left cell loses flux
+/// and the right cell gains flux.
+fn accumulate_flux_contributions(
+    dim: usize,
+    idx: usize,
+    interface_len: usize,
+    dtds: Real,
+    flux: &Flux,
+    deltas: &mut ConservativeDeltas,
+) {
+    for k in 0..interface_len {
+        let (i_l, j_l) = if dim == 0 { (k, idx - 1) } else { (idx - 1, k) };
+        let (i_r, j_r) = if dim == 0 { (k, idx) } else { (idx, k) };
+
+        // Left cell loses flux, right cell gains flux
+        deltas.density[(i_l, j_l)] -= dtds * flux.density_flux[(k, 0)];
+        deltas.density[(i_r, j_r)] += dtds * flux.density_flux[(k, 0)];
+
+        if dim == 0 {
+            // x-direction: perp = x, para = y
+            deltas.momentum_x[(i_l, j_l)] -= dtds * flux.momentum_perp_flux[(k, 0)];
+            deltas.momentum_x[(i_r, j_r)] += dtds * flux.momentum_perp_flux[(k, 0)];
+            deltas.momentum_y[(i_l, j_l)] -= dtds * flux.momentum_para_flux[(k, 0)];
+            deltas.momentum_y[(i_r, j_r)] += dtds * flux.momentum_para_flux[(k, 0)];
+        } else {
+            // y-direction: perp = y, para = x
+            deltas.momentum_y[(i_l, j_l)] -= dtds * flux.momentum_perp_flux[(k, 0)];
+            deltas.momentum_y[(i_r, j_r)] += dtds * flux.momentum_perp_flux[(k, 0)];
+            deltas.momentum_x[(i_l, j_l)] -= dtds * flux.momentum_para_flux[(k, 0)];
+            deltas.momentum_x[(i_r, j_r)] += dtds * flux.momentum_para_flux[(k, 0)];
+        }
+
+        if let EnergyType::Adiabatic(ref energy_flux) = flux.energy_flux {
+            deltas.energy[(i_l, j_l)] -= dtds * energy_flux[(k, 0)];
+            deltas.energy[(i_r, j_r)] += dtds * energy_flux[(k, 0)];
+        }
+    }
+}
+
+/// Context for flux computation containing grid state and time-stepping parameters.
+struct FluxContext<'a> {
+    dt: Real,
+    dtds: Real,
+    density: &'a Matrix<Real>,
+    pressure: &'a Matrix<Real>,
+    time_derivs: &'a TimeDerivatives,
+    hydro_type: &'a HydroType,
+    riemann_solver: fn(&Primitive, &Primitive, &HydroType) -> Flux,
+}
+
+/// Compute flux contributions for one spatial dimension.
+fn compute_dimension_fluxes(
+    dim: usize,
+    ctx: &FluxContext,
+    dim_data: &DimensionData,
+    deltas: &mut ConservativeDeltas,
+) {
+    let nrows = ctx.density.nrows();
+    let ncols = ctx.density.ncols();
+    let range = if dim == 0 { 1..ncols } else { 1..nrows };
+    let interface_len = if dim == 0 { nrows } else { ncols };
+
+    for idx in range {
+        let (prim_left, prim_right) = reconstruct_interface_states(
+            dim,
+            idx,
+            ctx.dt,
+            ctx.density,
+            ctx.pressure,
+            ctx.time_derivs,
+            dim_data,
+        );
+
+        let flux = (ctx.riemann_solver)(&prim_left, &prim_right, ctx.hydro_type);
+
+        accumulate_flux_contributions(dim, idx, interface_len, ctx.dtds, &flux, deltas);
+    }
+}
+
+/// Apply accumulated deltas to the experiment state.
+fn apply_conservative_updates(exp: &mut HydroExperiment, deltas: &ConservativeDeltas, dt: Real) {
+    exp.density = &exp.density + &deltas.density;
+    exp.momentum_x = &exp.momentum_x + &deltas.momentum_x;
+    exp.momentum_y = &exp.momentum_y + &deltas.momentum_y;
+    if let HydroType::Adiabatic { .. } = exp.hydro_type {
+        exp.total_energy = &exp.total_energy + &deltas.energy;
+    }
+    exp.t += dt;
+    exp.iters += 1;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Public API
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Perform one MUSCL time step on the hydrodynamic experiment.
+///
+/// This advances the solution by `dt` using:
+/// 1. Slope-limited reconstruction of primitive variables
+/// 2. Characteristic tracing to cell interfaces
+/// 3. Riemann solver for inter-cell fluxes
+/// 4. Conservative update of the state
 pub fn muscl(
     exp: &mut HydroExperiment,
     dt: Real,
@@ -273,20 +510,16 @@ pub fn muscl(
     let gamma = exp.gamma();
     let ids = 1.0 / ds;
 
-    // 1. Extract primitive variables
+    // Extract primitive variables
     let density = exp.density.clone();
     let (velocity_x, velocity_y) = exp.velocity();
     let pressure = exp.pressure();
 
-    // 2. Compute limited slopes for all primitive variables
-    let slopes = PrimitiveSlopes {
-        density: slope_limiter(&density),
-        velocity_x: slope_limiter(&velocity_x),
-        velocity_y: slope_limiter(&velocity_y),
-        pressure: slope_limiter(&pressure),
-    };
+    // Compute limited slopes for all primitive variables
+    let slopes =
+        compute_primitive_slopes(&density, &velocity_x, &velocity_y, &pressure, slope_limiter);
 
-    // 3. Compute time derivatives from Euler equations
+    // Compute time derivatives from Euler equations
     let time_derivs = compute_time_derivatives(
         &density,
         &velocity_x,
@@ -300,139 +533,26 @@ pub fn muscl(
     let nrows = density.nrows();
     let ncols = density.ncols();
 
-    // 4. Initialize delta conservative variables
-    let mut delta_density = Matrix::zeros(nrows, ncols);
-    let mut delta_momentum_x = Matrix::zeros(nrows, ncols);
-    let mut delta_momentum_y = Matrix::zeros(nrows, ncols);
-    let mut delta_energy = Matrix::zeros(nrows, ncols);
+    // Initialize conservative variable deltas
+    let mut deltas = ConservativeDeltas::zeros(nrows, ncols);
 
-    // 5. Loop over dimensions and compute flux contributions
+    // Build flux computation context
+    let ctx = FluxContext {
+        dt,
+        dtds,
+        density: &density,
+        pressure: &pressure,
+        time_derivs: &time_derivs,
+        hydro_type: &exp.hydro_type,
+        riemann_solver,
+    };
+
+    // Compute flux contributions for each spatial dimension
     for dim in 0..2 {
-        // Select perpendicular and parallel components based on dimension
-        let (velocity_perp, velocity_para, d_velocity_perp, d_velocity_para) = if dim == 0 {
-            (
-                &velocity_x,
-                &velocity_y,
-                &slopes.velocity_x,
-                &slopes.velocity_y,
-            )
-        } else {
-            (
-                &velocity_y,
-                &velocity_x,
-                &slopes.velocity_y,
-                &slopes.velocity_x,
-            )
-        };
-
-        let (velocity_perp_t, velocity_para_t) = if dim == 0 {
-            (&time_derivs.velocity_x, &time_derivs.velocity_y)
-        } else {
-            (&time_derivs.velocity_y, &time_derivs.velocity_x)
-        };
-
-        let (d_density_perp, d_pressure_perp, d_velocity_perp_perp, d_velocity_para_perp) =
-            if dim == 0 {
-                (
-                    &slopes.density.dx,
-                    &slopes.pressure.dx,
-                    &d_velocity_perp.dx,
-                    &d_velocity_para.dx,
-                )
-            } else {
-                (
-                    &slopes.density.dy,
-                    &slopes.pressure.dy,
-                    &d_velocity_perp.dy,
-                    &d_velocity_para.dy,
-                )
-            };
-
-        // Compute left and right interface states
-        let range = if dim == 0 { 1..ncols } else { 1..nrows };
-
-        for idx in range {
-            // Build interface primitives based on dimension
-            let interface_len = if dim == 0 { nrows } else { ncols };
-            let mut prim_left = Primitive::new(interface_len, 1);
-            let mut prim_right = Primitive::new(interface_len, 1);
-
-            for k in 0..interface_len {
-                let (i_l, j_l) = if dim == 0 { (k, idx - 1) } else { (idx - 1, k) };
-                let (i_r, j_r) = if dim == 0 { (k, idx) } else { (idx, k) };
-
-                let dt_half = 0.5 * dt;
-
-                // Trace to left side of interface (right state of left cell)
-                prim_left.density[(k, 0)] = density[(i_l, j_l)]
-                    + dt_half * time_derivs.density[(i_l, j_l)]
-                    + 0.5 * d_density_perp[(i_l, j_l)];
-                prim_left.velocity_perp[(k, 0)] = velocity_perp[(i_l, j_l)]
-                    + dt_half * velocity_perp_t[(i_l, j_l)]
-                    + 0.5 * d_velocity_perp_perp[(i_l, j_l)];
-                prim_left.velocity_para[(k, 0)] = velocity_para[(i_l, j_l)]
-                    + dt_half * velocity_para_t[(i_l, j_l)]
-                    + 0.5 * d_velocity_para_perp[(i_l, j_l)];
-                prim_left.pressure[(k, 0)] = pressure[(i_l, j_l)]
-                    + dt_half * time_derivs.pressure[(i_l, j_l)]
-                    + 0.5 * d_pressure_perp[(i_l, j_l)];
-
-                // Trace to right side of interface (left state of right cell)
-                prim_right.density[(k, 0)] = density[(i_r, j_r)]
-                    + dt_half * time_derivs.density[(i_r, j_r)]
-                    - 0.5 * d_density_perp[(i_r, j_r)];
-                prim_right.velocity_perp[(k, 0)] = velocity_perp[(i_r, j_r)]
-                    + dt_half * velocity_perp_t[(i_r, j_r)]
-                    - 0.5 * d_velocity_perp_perp[(i_r, j_r)];
-                prim_right.velocity_para[(k, 0)] = velocity_para[(i_r, j_r)]
-                    + dt_half * velocity_para_t[(i_r, j_r)]
-                    - 0.5 * d_velocity_para_perp[(i_r, j_r)];
-                prim_right.pressure[(k, 0)] = pressure[(i_r, j_r)]
-                    + dt_half * time_derivs.pressure[(i_r, j_r)]
-                    - 0.5 * d_pressure_perp[(i_r, j_r)];
-            }
-
-            // Solve Riemann problem
-            let flux = riemann_solver(&prim_left, &prim_right, &exp.hydro_type);
-
-            // Update conservative variables (flux difference)
-            for k in 0..interface_len {
-                let (i_l, j_l) = if dim == 0 { (k, idx - 1) } else { (idx - 1, k) };
-                let (i_r, j_r) = if dim == 0 { (k, idx) } else { (idx, k) };
-
-                // Left cell loses flux, right cell gains flux
-                delta_density[(i_l, j_l)] -= dtds * flux.density_flux[(k, 0)];
-                delta_density[(i_r, j_r)] += dtds * flux.density_flux[(k, 0)];
-
-                if dim == 0 {
-                    // x-direction: perp = x, para = y
-                    delta_momentum_x[(i_l, j_l)] -= dtds * flux.momentum_perp_flux[(k, 0)];
-                    delta_momentum_x[(i_r, j_r)] += dtds * flux.momentum_perp_flux[(k, 0)];
-                    delta_momentum_y[(i_l, j_l)] -= dtds * flux.momentum_para_flux[(k, 0)];
-                    delta_momentum_y[(i_r, j_r)] += dtds * flux.momentum_para_flux[(k, 0)];
-                } else {
-                    // y-direction: perp = y, para = x
-                    delta_momentum_y[(i_l, j_l)] -= dtds * flux.momentum_perp_flux[(k, 0)];
-                    delta_momentum_y[(i_r, j_r)] += dtds * flux.momentum_perp_flux[(k, 0)];
-                    delta_momentum_x[(i_l, j_l)] -= dtds * flux.momentum_para_flux[(k, 0)];
-                    delta_momentum_x[(i_r, j_r)] += dtds * flux.momentum_para_flux[(k, 0)];
-                }
-
-                if let EnergyType::Adiabatic(ref energy_flux) = flux.energy_flux {
-                    delta_energy[(i_l, j_l)] -= dtds * energy_flux[(k, 0)];
-                    delta_energy[(i_r, j_r)] += dtds * energy_flux[(k, 0)];
-                }
-            }
-        }
+        let dim_data = get_dimension_data(dim, &velocity_x, &velocity_y, &time_derivs, &slopes);
+        compute_dimension_fluxes(dim, &ctx, &dim_data, &mut deltas);
     }
 
-    // Apply the update
-    exp.density = &exp.density + &delta_density;
-    exp.momentum_x = &exp.momentum_x + &delta_momentum_x;
-    exp.momentum_y = &exp.momentum_y + &delta_momentum_y;
-    if let HydroType::Adiabatic { .. } = exp.hydro_type {
-        exp.total_energy = &exp.total_energy + &delta_energy;
-    }
-    exp.t += dt;
-    exp.iters += 1;
+    // Apply the conservative update
+    apply_conservative_updates(exp, &deltas, dt);
 }
