@@ -1,6 +1,5 @@
 use core::f32;
 use std::ops::{Add, AddAssign, Div, Index, IndexMut, Mul, Sub};
-use std::vec::Vec;
 
 /// A row-major 2D matrix with generic elements
 ///
@@ -28,8 +27,10 @@ impl<T> Matrix<T> {
     where
         I: IntoIterator<Item = T>,
     {
-        let data: Vec<T> = iter.into_iter().collect();
-        assert_eq!(data.len(), nrows * ncols);
+        let expected_len = nrows * ncols;
+        let mut data = Vec::with_capacity(expected_len);
+        data.extend(iter);
+        assert_eq!(data.len(), expected_len);
 
         Matrix { nrows, ncols, data }
     }
@@ -216,7 +217,7 @@ impl<T> Index<(usize, usize)> for Matrix<T> {
     fn index(&self, index: (usize, usize)) -> &Self::Output {
         let (row, col) = index;
         let i = self.idx(row, col);
-        &self.data[i]
+        unsafe { self.data.get_unchecked(i) }
     }
 }
 
@@ -224,7 +225,7 @@ impl<T> IndexMut<(usize, usize)> for Matrix<T> {
     fn index_mut(&mut self, index: (usize, usize)) -> &mut Self::Output {
         let (row, col) = index;
         let i = self.idx(row, col);
-        &mut self.data[i]
+        unsafe { &mut *self.data.get_unchecked_mut(i) }
     }
 }
 
@@ -386,28 +387,6 @@ impl Matrix<f64> {
             .cloned()
             .fold(f64::NEG_INFINITY, |a, b| a.max(b))
     }
-
-    /// Compute result[i] = sum(coeffs[k] * matrices[k][i])
-    /// Single allocation, single pass through memory.
-    pub fn linear_combination(matrices: &[&Matrix<f64>], coeffs: &[f64]) -> Matrix<f64> {
-        debug_assert!(!matrices.is_empty());
-        debug_assert_eq!(matrices.len(), coeffs.len());
-
-        let (nrows, ncols) = matrices[0].shape();
-        let len = nrows * ncols;
-
-        Matrix::from_iter(
-            nrows,
-            ncols,
-            (0..len).map(|i| {
-                matrices
-                    .iter()
-                    .zip(coeffs)
-                    .map(|(m, &c)| c * m.data[i])
-                    .sum()
-            }),
-        )
-    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -416,6 +395,17 @@ impl Matrix<f64> {
 
 impl AddAssign<&Matrix<f64>> for Matrix<f64> {
     fn add_assign(&mut self, rhs: &Matrix<f64>) {
+        debug_assert_eq!(self.nrows, rhs.nrows);
+        debug_assert_eq!(self.ncols, rhs.ncols);
+
+        for (a, b) in self.data.iter_mut().zip(&rhs.data) {
+            *a += b;
+        }
+    }
+}
+
+impl AddAssign<&Matrix<f32>> for Matrix<f32> {
+    fn add_assign(&mut self, rhs: &Matrix<f32>) {
         debug_assert_eq!(self.nrows, rhs.nrows);
         debug_assert_eq!(self.ncols, rhs.ncols);
 
@@ -434,8 +424,10 @@ where
     I: Iterator<Item = T>,
 {
     fn to_matrix(self, nrows: usize, ncols: usize) -> Matrix<T> {
-        let data: Vec<T> = self.collect();
-        assert_eq!(data.len(), nrows * ncols);
+        let expected_len = nrows * ncols;
+        let mut data = Vec::with_capacity(expected_len);
+        data.extend(self);
+        assert_eq!(data.len(), expected_len);
         Matrix { nrows, ncols, data }
     }
 }

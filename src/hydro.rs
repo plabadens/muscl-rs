@@ -1,8 +1,6 @@
-use std::vec::Vec;
-
 use crate::matrix::Matrix;
 
-pub type Real = f64;
+pub type Real = f32;
 
 /// Square of a real number
 #[inline]
@@ -137,7 +135,6 @@ impl Flux {
 }
 
 pub struct HydroExperiment {
-    n: usize,
     pub ds: Real,
     pub t: Real,
     x: Vec<Real>,
@@ -161,7 +158,6 @@ impl HydroExperiment {
             .collect();
 
         Self {
-            n,
             ds: lbox / (n as Real),
             t: 0.0,
             x,
@@ -208,7 +204,24 @@ impl HydroExperiment {
     }
 
     pub fn temperature(&self) -> Matrix<Real> {
-        &self.pressure() / &self.density
+        match &self.hydro_type {
+            HydroType::Isothermal { cs } => {
+                // For isothermal: T = p/ρ = cs²
+                Matrix::full(self.density.nrows(), self.density.ncols(), sqr(*cs))
+            }
+            HydroType::Adiabatic { gamma } => {
+                // T = p/ρ = (γ-1) * (e - 0.5*(mx² + my²)/ρ) / ρ
+                self.total_energy.zip_map4(
+                    &self.momentum_x,
+                    &self.momentum_y,
+                    &self.density,
+                    |e, mx, my, rho| {
+                        let internal_energy = e - 0.5 * (sqr(*mx) + sqr(*my)) / rho;
+                        (gamma - 1.0) * internal_energy / rho
+                    },
+                )
+            }
+        }
     }
 
     pub fn courant_condition(&self, cdt: Real) -> Real {
