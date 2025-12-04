@@ -11,7 +11,5 @@ path = "src/lib.rs"
 name = "blast"
 path = "src/bin/blast.rs"
 
-[dependencies]
-
 [profile.release]
 debug = true

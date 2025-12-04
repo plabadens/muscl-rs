@@ -338,7 +338,7 @@ fn reconstruct_interface_states(
     };
     let mut prim_left = Primitive::new(interface_len, 1);
     let mut prim_right = Primitive::new(interface_len, 1);
-    let dt_half = 0.5 * dt;
+    let half_dt = 0.5 * dt;
 
     for k in 0..interface_len {
         let (i_l, j_l) = if dim == 0 { (k, idx - 1) } else { (idx - 1, k) };
@@ -346,30 +346,30 @@ fn reconstruct_interface_states(
 
         // Trace to left side of interface (right state of left cell)
         prim_left.density[(k, 0)] = density[(i_l, j_l)]
-            + dt_half * time_derivs.density[(i_l, j_l)]
+            + half_dt * time_derivs.density[(i_l, j_l)]
             + 0.5 * dim_data.d_density_perp[(i_l, j_l)];
         prim_left.velocity_perp[(k, 0)] = dim_data.velocity_perp[(i_l, j_l)]
-            + dt_half * dim_data.velocity_perp_t[(i_l, j_l)]
+            + half_dt * dim_data.velocity_perp_t[(i_l, j_l)]
             + 0.5 * dim_data.d_velocity_perp_perp[(i_l, j_l)];
         prim_left.velocity_para[(k, 0)] = dim_data.velocity_para[(i_l, j_l)]
-            + dt_half * dim_data.velocity_para_t[(i_l, j_l)]
+            + half_dt * dim_data.velocity_para_t[(i_l, j_l)]
             + 0.5 * dim_data.d_velocity_para_perp[(i_l, j_l)];
         prim_left.pressure[(k, 0)] = pressure[(i_l, j_l)]
-            + dt_half * time_derivs.pressure[(i_l, j_l)]
+            + half_dt * time_derivs.pressure[(i_l, j_l)]
             + 0.5 * dim_data.d_pressure_perp[(i_l, j_l)];
 
         // Trace to right side of interface (left state of right cell)
         prim_right.density[(k, 0)] = density[(i_r, j_r)]
-            + dt_half * time_derivs.density[(i_r, j_r)]
+            + half_dt * time_derivs.density[(i_r, j_r)]
             - 0.5 * dim_data.d_density_perp[(i_r, j_r)];
         prim_right.velocity_perp[(k, 0)] = dim_data.velocity_perp[(i_r, j_r)]
-            + dt_half * dim_data.velocity_perp_t[(i_r, j_r)]
+            + half_dt * dim_data.velocity_perp_t[(i_r, j_r)]
             - 0.5 * dim_data.d_velocity_perp_perp[(i_r, j_r)];
         prim_right.velocity_para[(k, 0)] = dim_data.velocity_para[(i_r, j_r)]
-            + dt_half * dim_data.velocity_para_t[(i_r, j_r)]
+            + half_dt * dim_data.velocity_para_t[(i_r, j_r)]
             - 0.5 * dim_data.d_velocity_para_perp[(i_r, j_r)];
         prim_right.pressure[(k, 0)] = pressure[(i_r, j_r)]
-            + dt_half * time_derivs.pressure[(i_r, j_r)]
+            + half_dt * time_derivs.pressure[(i_r, j_r)]
             - 0.5 * dim_data.d_pressure_perp[(i_r, j_r)];
     }
 
