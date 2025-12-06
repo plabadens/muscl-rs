@@ -7,9 +7,5 @@ edition = "2024"
 name = "muscl_rs"
 path = "src/lib.rs"
 
-[[bin]]
-name = "blast"
-path = "src/bin/blast.rs"
-
 [profile.release]
 debug = true
