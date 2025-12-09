@@ -1,83 +1,12 @@
+use crate::systems::HyperbolicSystem;
+
+pub mod systems;
+
 /// The scalar type used for computations.
 pub type Scalar = f64;
 /// A state vector of size N.
 /// This represents the conserved variables in a given cell of the system.
 pub type State<const N: usize> = [Scalar; N];
-
-/// Trait for hyperbolic systems of conservation laws.
-/// We need to be able to compute Riemann fluxes and maximum wave speeds.
-pub trait HyperbolicSystem<const N: usize> {
-    fn riemann_flux(&self, left: &State<N>, right: &State<N>) -> State<N>;
-    fn max_wave_speed(&self, state: &State<N>) -> Scalar;
-}
-
-/// A linear hyperbolic system defined by its flux Jacobian A,
-/// which is assumed to be diagonalizable: A = R Λ L, with L = R^{-1}.
-/// The eigenvalues (wave speeds) are given by the diagonal of Λ.
-/// This struct stores the matrices R, L, and the eigenvalues.
-#[derive(Debug, Clone)]
-pub struct LinearSystem<const N: usize> {
-    // A = R Λ L, with L = R^{-1}
-    pub a: [[Scalar; N]; N],
-    pub r: [[Scalar; N]; N],
-    pub l: [[Scalar; N]; N],
-    pub lambda: [Scalar; N],
-}
-
-/// Implement HyperbolicSystem for LinearSystem
-impl<const N: usize> HyperbolicSystem<N> for LinearSystem<N> {
-    #[inline]
-    fn riemann_flux(&self, ul: &State<N>, ur: &State<N>) -> State<N> {
-        // Godunov flux via eigen-splitting:
-        // F* = A^+ U_L + A^- U_R
-        // where A^+ = R Λ^+ L, A^- = R Λ^- L
-        // Here: compute waves α = L (U_R - U_L), then sum upwind contributions.
-        let mut du = [0.0; N];
-        for i in 0..N {
-            du[i] = ur[i] - ul[i];
-        }
-
-        // alpha_k = (L du)_k
-        let mut alpha = [0.0; N];
-        for (k, alpha_k) in alpha.iter_mut().enumerate() {
-            for (j, value) in du.iter().enumerate() {
-                *alpha_k += self.l[k][j] * value;
-            }
-        }
-
-        // Start from average flux 0.5 (F_L + F_R) and add dissipation
-        let mut fl = [0.0; N];
-        let mut fr = [0.0; N];
-        for i in 0..N {
-            for j in 0..N {
-                fl[i] += self.a[i][j] * ul[j];
-                fr[i] += self.a[i][j] * ur[j];
-            }
-        }
-
-        let mut flux = [0.0; N];
-        for (i, fl_i) in fl.iter().enumerate() {
-            flux[i] = 0.5 * (fl_i + fr[i]);
-        }
-
-        // Roe/Osher-like dissipation term: 0.5 Σ |λ_k| α_k r_k
-        for (k, alpha_k) in alpha.iter().enumerate() {
-            let s = 0.5 * self.lambda[k].abs() * alpha_k;
-            for (i, flux_i) in flux.iter_mut().enumerate() {
-                *flux_i -= s * self.r[i][k];
-            }
-        }
-
-        flux
-    }
-
-    fn max_wave_speed(&self, _state: &State<N>) -> Scalar {
-        self.lambda
-            .iter()
-            .map(|&lam| lam.abs())
-            .fold(0.0, Scalar::max)
-    }
-}
 
 /// The specification of a uniform 1D grid.
 #[derive(Debug, Clone)]
@@ -336,17 +265,5 @@ mod tests {
         solver.field.data[5] = [1.0];
 
         assert!(solver.cfl_dt(0.5).is_err());
-    }
-
-    #[test]
-    fn test_linear_system_max_wave_speed() {
-        let sys = LinearSystem {
-            a: [[1.0, 0.0], [0.0, 2.0]],
-            r: [[1.0, 0.0], [0.0, 1.0]],
-            l: [[1.0, 0.0], [0.0, 1.0]],
-            lambda: [1.0, -2.0],
-        };
-        let state = [1.0, 1.0];
-        assert_eq!(sys.max_wave_speed(&state), 2.0);
     }
 }
